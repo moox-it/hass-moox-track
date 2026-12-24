@@ -1,65 +1,62 @@
 {
-    "config": {
-        "abort": {
-      "already_configured": "Device is already configured",
+  "config": {
+    "abort": {
+      "already_configured": "MOOX Track is already connected. New vehicles on this account appear automatically.",
       "reauth_successful": "Re-authentication was successful"
     },
     "error": {
-      "cannot_connect": "Failed to connect",
-      "invalid_auth": "Invalid authentication",
-      "unknown": "Unexpected error"
-        },
+      "cannot_connect": "Unable to reach MOOX Track. Try again in a moment.",
+      "invalid_auth": "Check your MOOX Track email address and password.",
+      "unknown": "Unexpected error",
+      "wrong_account": "Use the same MOOX Track account to keep your vehicles linked."
+    },
     "step": {
       "reauth_confirm": {
         "data": {
           "email": "Email",
           "password": "Password"
         },
-        "description": "The authentication credentials for {host}:{port} need to be updated."
-        },
+        "description": "Sign in to {host}:{port} with the same email address. If you used a webhook, sign in with the vehicle account and check the entity IDs in your automations."
+      },
       "user": {
         "data": {
           "email": "Email",
           "password": "Password"
         },
-        "data_description": {
-          "email": "The email address of your MOOX Track account",
-          "password": "The password of your MOOX Track account"
-        },
         "title": "Set up MOOX Track",
-        "description": "Enter your MOOX Track account credentials to connect."
-            }
+        "description": "Sign in with the account you use to view your vehicles in the MOOX Track app."
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "motion": {
+        "name": "[05·MOV] Motion",
+        "state": {
+          "off": "Stopped",
+          "on": "Moving"
         }
-    },
-    "entity": {
-        "binary_sensor": {
-            "motion": {
-                "name": "[05·MOV] Motion",
-                "state": {
-                    "off": "Stopped",
-                    "on": "Moving"
-                }
-            },
-            "status": {
-                "name": "[90·DIA] Status",
-                "state": {
-                    "off": "Offline",
-                    "on": "Online"
-                }
-            },
-            "ignition": {
-                "name": "[06·IO] Ignition",
-                "state": {
-                    "off": "Off",
-                    "on": "On"
-                }
-            },
-            "out1": {
-                "name": "[06·IO] Output 1",
-                "state": {
-                    "off": "Off",
-                    "on": "On"
-                }
+      },
+      "status": {
+        "name": "[90·DIA] Status",
+        "state": {
+          "off": "Offline",
+          "on": "Online"
+        }
+      },
+      "ignition": {
+        "name": "[06·IO] Ignition",
+        "state": {
+          "off": "Off",
+          "on": "On"
+        }
+      },
+      "out1": {
+        "name": "[06·IO] Output 1",
+        "state": {
+          "off": "Off",
+          "on": "On"
+        }
       },
       "di1": {
         "name": "[06·IO] Digital input 1",
@@ -67,30 +64,30 @@
           "off": "Off",
           "on": "On"
         }
-            }
-        },
-        "sensor": {
-            "altitude": {
-                "name": "[03·GPS] Altitude"
-            },
+      }
+    },
+    "sensor": {
+      "altitude": {
+        "name": "[03·GPS] Altitude"
+      },
       "latitude": {
         "name": "[03·GPS] Latitude"
       },
       "longitude": {
         "name": "[03·GPS] Longitude"
       },
-            "course": {
-                "name": "[04·FIX] Course"
-            },
+      "course": {
+        "name": "[04·FIX] Course"
+      },
       "accuracy": {
         "name": "[04·FIX] Accuracy"
       },
       "sat": {
         "name": "[07·SYS] Satellites"
       },
-            "event": {
-                "name": "[08·LOG] Event"
-            },
+      "event": {
+        "name": "[08·LOG] Event"
+      },
       "rssi": {
         "name": "[07·SYS] RSSI"
       },
@@ -100,99 +97,105 @@
       "odometer": {
         "name": "[08·LOG] Odometer"
       },
-            "geofence": {
-                "name": "[02·LOC] Geofence"
-            },
-            "last_gps_fix_latitude": {
-                "name": "[92·DIA] Last GPS fix latitude"
-            },
-            "last_gps_fix_longitude": {
-                "name": "[92·DIA] Last GPS fix longitude"
-            },
+      "geofence": {
+        "name": "[02·LOC] Geofence"
+      },
+      "last_gps_fix_latitude": {
+        "name": "[92·DIA] Last GPS fix latitude"
+      },
+      "last_gps_fix_longitude": {
+        "name": "[92·DIA] Last GPS fix longitude"
+      },
       "last_gps_fix_altitude": {
         "name": "[92·DIA] Last GPS fix altitude"
-            },
-            "last_gps_fix_speed": {
-                "name": "[93·DIA] Last GPS fix speed"
-            },
-            "last_gps_fix_speed_kmh": {
-                "name": "[93·DIA] Last GPS fix speed (km/h)"
-            },
+      },
+      "last_gps_fix_speed": {
+        "name": "[93·DIA] Last GPS fix speed"
+      },
+      "last_gps_fix_speed_kmh": {
+        "name": "[93·DIA] Last GPS fix speed (km/h)"
+      },
       "last_gps_fix_course": {
         "name": "[93·DIA] Last GPS fix course"
-            },
+      },
       "last_gps_fix_accuracy": {
         "name": "[93·DIA] Last GPS fix accuracy"
-            },
+      },
       "last_gps_fix_server_time": {
         "name": "[94·DIA] Last GPS fix server time"
-            },
+      },
       "last_gps_fix_device_time": {
         "name": "[94·DIA] Last GPS fix device time"
-            },
+      },
       "last_gps_fix_fix_time": {
         "name": "[94·DIA] Last GPS fix fix time"
-            },
-            "speed": {
-                "name": "[05·MOV] Speed (kn)"
-            },
-            "speed_kmh": {
-                "name": "[05·MOV] Speed (km/h)"
-            },
-            "server_time": {
-                "name": "[91·DIA] Server time"
-            },
-            "device_time": {
-                "name": "[91·DIA] Device time"
-            },
-            "fix_time": {
-                "name": "[91·DIA] Fix time"
-            },
-            "battery_level": {
-                "name": "[90·DIA] Battery Level"
-            },
-            "event_raw": {
-                "name": "[90·DIA] Event Raw"
-            },
-            "alarms": {
-                "name": "[09·ALM] Alarms"
-            },
-            "warnings": {
-                "name": "[10·WRN] Warnings"
-            },
-            "rpm": {
-                "name": "[11·OBD] RPM"
-            },
-            "fuel": {
-                "name": "[11·OBD] Fuel Level"
-            },
-            "dtc_codes": {
-                "name": "[11·OBD] Diagnostic Trouble Codes"
-            },
-            "dtc_count": {
-                "name": "[11·OBD] Diagnostic Trouble Codes Count"
-            },
-            "configuration_received": {
-                "name": "[12·CFG] Configuration Received"
-            }
-        }
+      },
+      "speed": {
+        "name": "[05·MOV] Speed (kn)"
+      },
+      "speed_kmh": {
+        "name": "[05·MOV] Speed (km/h)"
+      },
+      "server_time": {
+        "name": "[91·DIA] Server time"
+      },
+      "device_time": {
+        "name": "[91·DIA] Device time"
+      },
+      "fix_time": {
+        "name": "[91·DIA] Fix time"
+      },
+      "battery_level": {
+        "name": "[90·DIA] Battery Level"
+      },
+      "event_raw": {
+        "name": "[90·DIA] Event Raw"
+      },
+      "alarms": {
+        "name": "[09·ALM] Alarms"
+      },
+      "warnings": {
+        "name": "[10·WRN] Warnings"
+      },
+      "rpm": {
+        "name": "[11·OBD] RPM"
+      },
+      "fuel": {
+        "name": "[11·OBD] Fuel Level"
+      },
+      "dtc_codes": {
+        "name": "[11·OBD] Diagnostic Trouble Codes"
+      },
+      "dtc_count": {
+        "name": "[11·OBD] Diagnostic Trouble Codes Count"
+      },
+      "configuration_received": {
+        "name": "[12·CFG] Configuration Received"
+      }
+    }
   },
   "options": {
     "step": {
       "init": {
         "data": {
-          "update_interval": "Update interval (seconds)",
+          "update_interval": "Position update interval",
           "custom_attributes": "Custom attributes",
-          "max_accuracy": "Max accuracy",
-          "skip_accuracy_filter_for": "Position skip filter for attributes",
-          "events": "Events"
+          "max_accuracy": "GPS error limit",
+          "skip_accuracy_filter_for": "GPS filter exceptions",
+          "events": "Events",
+          "legacy_alarm_states": "Keep alarm states from version 2.0.2",
+          "legacy_dtc_zero": "Show zero for missing OBD trouble code counts",
+          "require_accuracy": "Require accuracy when the filter is active"
         },
         "data_description": {
-          "update_interval": "Polling interval in seconds (minimum 30). Used when WebSocket is unavailable or as fallback.",
-          "custom_attributes": "Add any custom or calculated attributes here. These will be added to the device attributes",
-          "max_accuracy": "Any position reports with accuracy higher than this value will be ignored",
-          "skip_accuracy_filter_for": "Attributes defined here will bypass the accuracy filter if they are present in the update",
-          "events": "Select event types to import as Home Assistant events"
+          "update_interval": "Minimum 30 seconds. Home Assistant checks selected events every 30 seconds even if you increase this interval.",
+          "custom_attributes": "Enter the names of the MOOX attributes to show on the tracker, such as alarm.",
+          "max_accuracy": "If the estimated error exceeds this limit, the map keeps the last accepted position when available. Set to 0 to disable filtering.",
+          "skip_accuracy_filter_for": "Choose from your custom attributes. If at least one arrives with a value, the filter accepts a less accurate position.",
+          "events": "Choose which events to receive via moox_track_event. Enable the corresponding alerts in the MOOX Track app.",
+          "legacy_alarm_states": "Check your automations before turning this off. For example, Geofenceenter changes to Enter Area. The alarm_code attribute stays the same.",
+          "legacy_dtc_zero": "Turn off to distinguish a missing reading (unknown) from a measured zero.",
+          "require_accuracy": "Turn off if your tracker sends coordinates without an accuracy estimate."
         }
       }
     }

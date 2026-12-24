@@ -1,0 +1,49 @@
+name: Integration and automation tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ha: "2025.11.3"
+            python: "3.13"
+          - ha: "2026.11.3"
+            python: "3.14"
+          - ha: "2026.12.3"
+            python: "3.14"
+    name: Home Assistant ${{ matrix.ha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Set up dependencies
+        run: |
+          python -m pip install uv==0.13.8
+          uv venv
+          uv pip install -r tests/requirements-${{ matrix.ha }}.txt
+      - name: Check style and types
+        if: matrix.ha == '2026.12.3'
+        run: |
+          .venv/bin/ruff check custom_components tests
+          .venv/bin/ruff format --check custom_components tests
+          .venv/bin/ty check --python .venv custom_components/moox_track
+      - name: Test Home Assistant and Marketplace
+        if: matrix.ha != '2025.11.3'
+        run: .venv/bin/python -m pytest -q
+      - name: Test the pre-Marketplace release
+        if: matrix.ha == '2025.11.3'
+        run: .venv/bin/python -m pytest -q --ignore=tests/test_marketplace.py

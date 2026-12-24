@@ -17,27 +17,24 @@ limitations under the License.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, TypedDict, cast
-
-try:
-    from typing import TypeAlias
-except ImportError:
-    from typing_extensions import TypeAlias
+from collections import OrderedDict
+from datetime import datetime, timedelta
+from math import isfinite
+from typing import Any, TypedDict
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.core import CoreState, HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from .const import (
-    AUTH_FAILURE_GRACE_PERIOD_HOURS,
-    AUTH_NEVER_WORKED_GRACE_PERIOD_HOURS,
     CONF_CUSTOM_ATTRIBUTES,
     CONF_EVENTS,
     CONF_MAX_ACCURACY,
+    CONF_REQUIRE_ACCURACY,
     CONF_SKIP_ACCURACY_FILTER_FOR,
     CONF_UPDATE_INTERVAL,
     DOMAIN,
@@ -45,15 +42,14 @@ from .const import (
     LOGGER,
     to_snake_case,
 )
-from .helpers import get_device, get_first_geofence, get_geofence_ids
+from .helpers import get_first_geofence, get_geofence_ids
 from .moox_client import (
     DeviceModel,
+    EventModel,
     GeofenceModel,
     MooxAuthenticationException,
     MooxClient,
-    MooxConnectionException,
     MooxException,
-    MooxSessionExpiredException,
     PositionModel,
 )
 
@@ -65,12 +61,58 @@ class MooxServerCoordinatorDataDevice(TypedDict):
     geofence: GeofenceModel | None
     position: PositionModel
     attributes: dict[str, Any]
+    retained_fix: bool
 
 
-MooxServerCoordinatorData: TypeAlias = dict[int, MooxServerCoordinatorDataDevice]
+type MooxServerCoordinatorData = dict[int, MooxServerCoordinatorDataDevice]
+EVENT_HISTORY_LIMIT = 1024
+LEGACY_EVENT_LOOKBACK = timedelta(seconds=30)
+EVENT_RESUME_LIMIT = timedelta(minutes=5)
 
-AUTH_FAILURE_STORAGE_VERSION = 1
-AUTH_FAILURE_STORAGE_KEY = "auth_failure_state"
+
+def _valid_id(value: object) -> bool:
+    """Preserve numeric and historical string IDs, ignoring malformed records."""
+    return type(value) is int or (isinstance(value, str) and bool(value.strip()))
+
+
+def _event_identifier(event: EventModel) -> int | str | None:
+    """MOOX history uses id for the position, older event feeds for the event."""
+    if "eventId" in event:
+        return event["eventId"]
+    if "positionId" in event and not event.get("eventTime"):
+        return None
+    return event.get("id")
+
+
+def _history_order(event: EventModel) -> tuple[str, str, int]:
+    """Resolve same-second fixes with receipt time and the numeric event ID."""
+    identifier = str(event.get("eventId"))
+    number = int(identifier) if len(identifier) <= 20 and identifier.isdecimal() else 0
+    return str(event.get("fixTime") or ""), str(event.get("serverTime") or ""), number
+
+
+def _chronological_events(events: list[EventModel]) -> list[EventModel]:
+    """The app returns newest fixes first. Preserve ordering on legacy feeds."""
+    rows = [event for event in events if isinstance(event, dict)]
+    if rows and all(
+        "eventId" in row or "positionId" in row and "eventTime" not in row
+        for row in rows
+    ):
+        rows.sort(key=_history_order)
+    return rows
+
+
+def _valid_fix(position: PositionModel) -> bool:
+    """Reject malformed coordinates even if precision filtering is disabled."""
+    lat, lon = position.get("latitude"), position.get("longitude")
+    return (
+        isinstance(lat, (float, int))
+        and not isinstance(lat, bool)
+        and -90 <= lat <= 90
+        and isinstance(lon, (float, int))
+        and not isinstance(lon, bool)
+        and -180 <= lon <= 180
+    )
 
 
 class MooxServerCoordinator(DataUpdateCoordinator[MooxServerCoordinatorData]):
@@ -108,337 +150,345 @@ class MooxServerCoordinator(DataUpdateCoordinator[MooxServerCoordinatorData]):
         self.skip_accuracy_filter_for = config_entry.options.get(
             CONF_SKIP_ACCURACY_FILTER_FOR, []
         )
+        self.geofences_available = True
         self._geofences: list[GeofenceModel] = []
-        self._last_event_import: datetime | None = None
-        self._first_auth_failure_time: datetime | None = None
-        self._auth_failure_store: Store[dict[str, Any]] = Store(
-            hass,
-            AUTH_FAILURE_STORAGE_VERSION,
-            f"{DOMAIN}.{config_entry.entry_id}.{AUTH_FAILURE_STORAGE_KEY}",
+        self.last_contact: datetime | None = None
+        self._event_lock = asyncio.Lock()
+        self._last_event_import = dt_util.utcnow()
+        self._event_floor = self._last_event_import
+        self._last_checkpoint = self._last_event_import
+        self._overlap_safe = True
+        self._import_started = False
+        self._event_store = Store[dict[str, Any]](
+            hass, 1, f"{DOMAIN}.{config_entry.entry_id}.events"
         )
-        self._storage_loaded = False
-        self._storage_loading = False
-        self._first_successful_update = False
+        self._seen: OrderedDict[tuple[int | str, str], None] = OrderedDict()
+        self._closing = False
 
-    async def _load_auth_failure_state(self) -> None:
-        """Load persisted auth failure state from storage."""
-        if self._storage_loaded:
-            return
-        if self._storage_loading:
-            while self._storage_loading and not self._storage_loaded:
-                await asyncio.sleep(0.01)
-            return
-        self._storage_loading = True
+    async def _async_setup(self) -> None:
+        """Restore bounded progress without replaying the full fleet history."""
         try:
-            data = await self._auth_failure_store.async_load()
-            if data and isinstance(data, dict):
-                timestamp_str = data.get("first_auth_failure_time")
-                if timestamp_str:
-                    loaded_dt = datetime.fromisoformat(timestamp_str)
-                    if loaded_dt.tzinfo is None:
-                        loaded_dt = loaded_dt.replace(tzinfo=timezone.utc)
-                    self._first_auth_failure_time = loaded_dt
-            self._storage_loaded = True
-        except Exception:
-            self._first_auth_failure_time = None
-            self._storage_loaded = True
-        finally:
-            self._storage_loading = False
+            saved = await self._event_store.async_load()
+            if not isinstance(saved, dict):
+                return
+            types = saved.get("types")
+            if (
+                not self.events
+                or not isinstance(types, list)
+                or not all(isinstance(item, str) for item in types)
+                or set(types) != set(self.events)
+            ):
+                # A disabled subscription must not replay its gap when re-enabled.
+                await self._event_store.async_remove()
+                return
+        except (HomeAssistantError, OSError):
+            LOGGER.warning("Could not restore event history")
+            return
+        self._overlap_safe = saved.get("overlap_safe", True) is True
+        if isinstance(saved.get("cursor"), str):
+            cursor = dt_util.parse_datetime(saved["cursor"])
+            if cursor is not None and cursor.tzinfo is not None:
+                now = dt_util.utcnow()
+                earliest = now - EVENT_RESUME_LIMIT
+                self._last_event_import = min(now, max(earliest, cursor))
+                self._event_floor = self._last_event_import
+                # Never read before the first subscription or overlap ID-less data.
+                if isinstance(saved.get("overlap_start"), str):
+                    start = dt_util.parse_datetime(saved["overlap_start"])
+                    if start is not None and start.tzinfo is not None:
+                        self._event_floor = min(
+                            self._last_event_import, max(earliest, start)
+                        )
+        if isinstance(saved.get("seen"), list):
+            for item in saved["seen"][-EVENT_HISTORY_LIMIT:]:
+                if (
+                    isinstance(item, list)
+                    and len(item) == 2
+                    and _valid_id(item[0])
+                    and isinstance(item[1], str)
+                ):
+                    self._seen[(item[0], item[1])] = None
 
-    async def _save_auth_failure_state(self) -> None:
-        """Persist auth failure state to storage."""
+    async def async_shutdown(self) -> None:
+        """Prevent delivery by an old entry after reload."""
+        self._closing = True
+        await super().async_shutdown()
+        async with self._event_lock:
+            if self._import_started:
+                await self._save_event_state()
+
+    def _lookback(self) -> timedelta:
+        """Bound overlap by the first subscribed instant and event ID availability."""
+        if not self._overlap_safe:
+            return timedelta()
+        # Offline trackers may upload an old fix minutes after it occurred.
+        limit = (
+            EVENT_RESUME_LIMIT
+            if self.client.uses_application_history
+            else LEGACY_EVENT_LOOKBACK
+        )
+        return min(limit, self._last_event_import - self._event_floor)
+
+    async def _save_event_state(self) -> None:
+        """Checkpoint without saving names, coordinates or raw event data."""
         try:
-            if self._first_auth_failure_time is None:
-                await self._auth_failure_store.async_remove()
-            else:
-                await self._auth_failure_store.async_save({
-                    "first_auth_failure_time": self._first_auth_failure_time.isoformat(),
-                })
-        except Exception:
-            pass
-
-    async def _handle_server_failure(
-        self, exception: MooxException, is_auth_failure: bool = False
-    ) -> bool:
-        """Handle server failure with grace period.
-
-        Returns True if should escalate to user, False to continue with cached data.
-        """
-        ever_authenticated = self.client.ever_authenticated
-
-        if is_auth_failure and not ever_authenticated:
-            LOGGER.warning("Unable to sign in. Please verify your credentials.")
-            return True
-
-        await self._load_auth_failure_state()
-        now = dt_util.utcnow()
-
-        if ever_authenticated:
-            grace_period_hours = AUTH_FAILURE_GRACE_PERIOD_HOURS
+            await self._event_store.async_save(
+                {
+                    "cursor": self._last_event_import.isoformat(),
+                    "overlap_safe": self._overlap_safe,
+                    "overlap_start": (
+                        self._last_event_import - self._lookback()
+                    ).isoformat(),
+                    "types": list(self.events),
+                    "seen": [list(key) for key in self._seen],
+                }
+            )
+        except (HomeAssistantError, OSError):
+            LOGGER.warning("Event history will only be available in memory")
         else:
-            grace_period_hours = AUTH_NEVER_WORKED_GRACE_PERIOD_HOURS
-
-        if self._first_auth_failure_time is None:
-            self._first_auth_failure_time = now
-            await self._save_auth_failure_state()
-            LOGGER.info("Connection issue. Retrying automatically. You'll be notified if action is needed.")
-            return False
-
-        hours_since_first_failure = (
-            now - self._first_auth_failure_time
-        ).total_seconds() / 3600
-
-        if hours_since_first_failure < grace_period_hours:
-            return False
-
-        old_time = self._first_auth_failure_time
-        try:
-            self._first_auth_failure_time = None
-            await self._save_auth_failure_state()
-        except Exception:
-            self._first_auth_failure_time = old_time
-
-        LOGGER.warning("Unable to reconnect. Please sign in again to continue.")
-        return True
-
-    async def _clear_failure_tracking(self) -> None:
-        """Clear failure tracking after successful update."""
-        await self._load_auth_failure_state()
-
-        if self._first_auth_failure_time is not None:
-            LOGGER.info("Connection restored. Everything is working normally.")
-            self._first_auth_failure_time = None
-            await self._save_auth_failure_state()
-        elif not self._first_successful_update:
-            LOGGER.info("Connected to MOOX Track. Real-time device tracking is now active.")
-            self._first_successful_update = True
+            self._last_checkpoint = self._last_event_import
 
     async def _async_update_data(self) -> MooxServerCoordinatorData:
-        """Fetch data from MOOX Track."""
+        """Report failed polls to HA. Keep the last snapshot for recovery only."""
+        devices, positions, fences = await asyncio.gather(
+            self.client.get_devices(),
+            self.client.get_positions(),
+            self.client.get_geofences(),
+            return_exceptions=True,
+        )
+        for result in (devices, positions, fences):
+            if isinstance(result, asyncio.CancelledError):
+                raise result
+            if isinstance(result, MooxAuthenticationException):
+                raise ConfigEntryAuthFailed("MOOX credentials rejected") from result
+        if isinstance(devices, BaseException):
+            raise UpdateFailed("Cannot fetch MOOX devices") from devices
+        if isinstance(positions, BaseException):
+            raise UpdateFailed("Cannot fetch MOOX positions") from positions
+        if not isinstance(devices, list) or not isinstance(positions, list):
+            raise UpdateFailed("Invalid MOOX response")
+        if not isinstance(fences, list):
+            if self.geofences_available:
+                LOGGER.warning("Geofences unavailable. GPS updates will continue")
+            self.geofences_available = False
+            fences = self._geofences
+        else:
+            self.geofences_available = True
+            fences = [f for f in fences if isinstance(f, dict)]
+            self._geofences = fences
+
+        by_device: dict[int, PositionModel] = {}
+        for point in positions:
+            if not isinstance(point, dict) or not _valid_id(point.get("deviceId")):
+                continue
+            snapshot = point.copy()
+            if not isinstance(snapshot.get("attributes", {}), dict):
+                snapshot["attributes"] = {}
+            by_device[point["deviceId"]] = snapshot
         data: MooxServerCoordinatorData = {}
-        try:
-            results = await asyncio.gather(
-                self.client.get_devices(),
-                self.client.get_positions(),
-                self.client.get_geofences(),
-                return_exceptions=True,
-            )
-
-            devices_result, positions_result, geofences_result = results
-
-            auth_failure: MooxAuthenticationException | None = None
-            session_failure: MooxSessionExpiredException | None = None
-            connection_failure: MooxConnectionException | None = None
-            other_failure: MooxException | None = None
-
-            for result in (devices_result, positions_result, geofences_result):
-                if isinstance(result, MooxAuthenticationException):
-                    auth_failure = auth_failure or result
-                elif isinstance(result, MooxSessionExpiredException):
-                    session_failure = session_failure or result
-                elif isinstance(result, MooxConnectionException):
-                    connection_failure = connection_failure or result
-                elif isinstance(result, MooxException):
-                    other_failure = other_failure or result
-
-            if auth_failure is not None:
-                if await self._handle_server_failure(auth_failure, is_auth_failure=True):
-                    raise ConfigEntryAuthFailed from auth_failure
-                if self.data:
-                    return self.data
-                return {}
-
-            if session_failure is not None:
-                if await self._handle_server_failure(session_failure, is_auth_failure=True):
-                    raise ConfigEntryAuthFailed from session_failure
-                if self.data:
-                    return self.data
-                return {}
-
-            if connection_failure is not None:
-                if await self._handle_server_failure(connection_failure, is_auth_failure=False):
-                    if not self.client.ever_authenticated:
-                        raise ConfigEntryAuthFailed from connection_failure
-                    raise UpdateFailed(
-                        f"Server connection errors for over "
-                        f"{AUTH_FAILURE_GRACE_PERIOD_HOURS} hours"
-                    ) from connection_failure
-                if self.data:
-                    return self.data
-                return {}
-
-            if other_failure is not None:
-                if await self._handle_server_failure(other_failure, is_auth_failure=False):
-                    if not self.client.ever_authenticated:
-                        raise ConfigEntryAuthFailed from other_failure
-                    raise UpdateFailed(
-                        f"Server errors for over {AUTH_FAILURE_GRACE_PERIOD_HOURS} hours"
-                    ) from other_failure
-                if self.data:
-                    return self.data
-                return {}
-
-            if isinstance(devices_result, Exception):
-                raise UpdateFailed(f"Error fetching devices: {devices_result}") from devices_result
-            devices = devices_result if isinstance(devices_result, list) else []
-
-            if isinstance(positions_result, Exception):
-                raise UpdateFailed(f"Error fetching positions: {positions_result}") from positions_result
-            positions = positions_result if isinstance(positions_result, list) else []
-
-            if isinstance(geofences_result, Exception):
-                geofences = []
+        for device in devices:
+            if (
+                not isinstance(device, dict)
+                or not _valid_id(device.get("id"))
+                or not isinstance(device.get("name"), str)
+                or not device["name"].strip()
+            ):
+                continue
+            device_id = device["id"]
+            if not isinstance(device.get("attributes", {}), dict):
+                device = {**device, "attributes": {}}
+            position: PositionModel = by_device.get(device_id, {})
+            attr = self._custom_attributes(device, position)
+            previous = (self.data or {}).get(device_id)
+            geofence = None
+            retained = False
+            if self._accept_fix(position, attr):
+                area_ids = get_geofence_ids(device, position)
+                geofence = get_first_geofence(fences, area_ids)
             else:
-                geofences = geofences_result if isinstance(geofences_result, list) else []
-
-        except MooxAuthenticationException as ex:
-            if await self._handle_server_failure(ex, is_auth_failure=True):
-                raise ConfigEntryAuthFailed from ex
-            if self.data:
-                return self.data
-            return {}
-        except MooxSessionExpiredException as ex:
-            if await self._handle_server_failure(ex, is_auth_failure=True):
-                raise ConfigEntryAuthFailed from ex
-            if self.data:
-                return self.data
-            return {}
-        except MooxConnectionException as ex:
-            if await self._handle_server_failure(ex, is_auth_failure=False):
-                if not self.client.ever_authenticated:
-                    raise ConfigEntryAuthFailed from ex
-                raise UpdateFailed(
-                    f"Server connection errors for over {AUTH_FAILURE_GRACE_PERIOD_HOURS} hours"
-                ) from ex
-            if self.data:
-                return self.data
-            return {}
-        except MooxException as ex:
-            if await self._handle_server_failure(ex, is_auth_failure=False):
-                if not self.client.ever_authenticated:
-                    raise ConfigEntryAuthFailed from ex
-                raise UpdateFailed(
-                    f"Server errors for over {AUTH_FAILURE_GRACE_PERIOD_HOURS} hours"
-                ) from ex
-            if self.data:
-                return self.data
-            return {}
-
-        await self._clear_failure_tracking()
-
-        if TYPE_CHECKING:
-            assert isinstance(devices, list[DeviceModel])  # type: ignore[misc]
-            assert isinstance(positions, list[PositionModel])  # type: ignore[misc]
-            assert isinstance(geofences, list[GeofenceModel])  # type: ignore[misc]
-
-        self._geofences = geofences
-
-        for position in positions:
-            device_id = position.get("deviceId")
-            if device_id is None:
-                continue
-            if (device := get_device(device_id, devices)) is None:
-                continue
-
-            attr = self._get_custom_attributes_if_accurate(device, position)
-            if attr is None:
-                continue
-
-            geofence_ids = get_geofence_ids(device, position)
-            matched_geofence = get_first_geofence(geofences, geofence_ids)
+                # Retain only a previously accepted fix, not stale alarms or speed.
+                previous_position: PositionModel = (
+                    previous["position"] if previous else {}
+                )
+                report: PositionModel = {"attributes": position.get("attributes") or {}}
+                if "serverTime" in position:
+                    report["serverTime"] = position["serverTime"]
+                if "deviceTime" in position:
+                    report["deviceTime"] = position["deviceTime"]
+                if position and previous and _valid_fix(previous_position):
+                    retained = True
+                    geofence = previous["geofence"]
+                    report["latitude"] = previous_position["latitude"]
+                    report["longitude"] = previous_position["longitude"]
+                    if "accuracy" in previous_position:
+                        report["accuracy"] = previous_position["accuracy"]
+                    if "fixTime" in previous_position:
+                        report["fixTime"] = previous_position["fixTime"]
+                position = report
             data[device_id] = {
                 "device": device,
-                "geofence": matched_geofence,
                 "position": position,
+                "geofence": geofence,
                 "attributes": attr,
+                "retained_fix": retained,
             }
-
-        for device in devices:
-            device_id = device.get("id")
-            if device_id is None:
-                LOGGER.warning("Device missing id: %s", device.get("name", "unknown"))
-                continue
-            if device_id not in data:
-                data[device_id] = {
-                    "device": device,
-                    "geofence": None,
-                    "position": cast(PositionModel, {}),
-                    "attributes": {},
-                }
-
+        self.last_contact = dt_util.utcnow()
         return data
 
-    async def import_events(self, _: datetime) -> None:
-        """Import events from MOOX Track."""
-        if not self.events or not self.data:
-            return
+    def _custom_attributes(
+        self, device: DeviceModel, position: PositionModel
+    ) -> dict[str, Any]:
+        """Retain the original device-first attribute precedence."""
+        device_attrs = device.get("attributes") or {}
+        position_attrs = position.get("attributes") or {}
+        return {
+            key: device_attrs[key]
+            if device_attrs.get(key) not in (None, "")
+            else position_attrs.get(key)
+            for key in self.custom_attributes
+        }
 
-        end_time = dt_util.utcnow().replace(tzinfo=None)
-        start_time = self._last_event_import
-
-        try:
-            events = await self.client.get_reports_events(
-                devices=list(self.data),
-                start_time=start_time,
-                end_time=end_time,
-                event_types=self.events,
-            )
-        except (MooxException, AttributeError):
-            return
-
-        if not events:
-            return
-
-        self._last_event_import = end_time
-        for event in events:
-            if not isinstance(event, dict):
-                continue
-            event_type = event.get("type")
-            device_id = event.get("deviceId")
-            event_time = event.get("eventTime")
-            event_attrs = event.get("attributes") or {}
-
-            if not event_type or device_id is None or not isinstance(event_type, str):
-                continue
-            if device_id not in self.data:
-                continue
-
-            device = self.data[device_id].get("device")
-            event_name = EVENTS.get(event_type, to_snake_case(event_type))
-            payload = {
-                "device_moox_id": device_id,
-                "device_name": device.get("name") if device else None,
-                "event": event_name,
-                "type": event_type,
-                "serverTime": event_time,
-                "attributes": event_attrs,
-            }
-            self.hass.bus.async_fire(f"{DOMAIN}_event", payload)
-
-    def _get_custom_attributes_if_accurate(
-        self,
-        device: DeviceModel,
-        position: PositionModel,
-    ) -> dict[str, Any] | None:
-        """Return custom attributes if position passes accuracy filter."""
-        attr = {}
-        skip_accuracy_filter = False
-
-        for custom_attr in self.custom_attributes:
-            if custom_attr in self.skip_accuracy_filter_for:
-                skip_accuracy_filter = True
-            device_attrs = device.get("attributes") or {}
-            position_attrs = position.get("attributes") or {}
-            attr[custom_attr] = device_attrs.get(
-                custom_attr,
-                position_attrs.get(custom_attr, None),
-            )
-
-        accuracy = position.get("accuracy") or 0.0
-        if (
-            not skip_accuracy_filter
-            and self.max_accuracy > 0
-            and accuracy > self.max_accuracy
+    def _accept_fix(self, position: PositionModel, attributes: dict[str, Any]) -> bool:
+        if not _valid_fix(position):
+            return False
+        accuracy = position.get("accuracy")
+        # Older trackers may never send an accuracy estimate.
+        if accuracy is None and not self.config_entry.options.get(
+            CONF_REQUIRE_ACCURACY, False
         ):
-            return None
-        return attr
+            return True
+        if accuracy is not None and (
+            isinstance(accuracy, bool)
+            or not isinstance(accuracy, (int, float))
+            or (isinstance(accuracy, float) and not isfinite(accuracy))
+            or accuracy < 0
+        ):
+            # A disabled filter must not discard valid coordinates. The coordinator
+            # owns this copy, so removing unusable accuracy leaves the input intact.
+            position.pop("accuracy", None)
+            return not self.max_accuracy
+        if not self.max_accuracy or (
+            accuracy is not None and accuracy <= self.max_accuracy
+        ):
+            return True
+        # A configured exception must actually be present. Never treat a blank alarm as active.
+        return any(
+            key in attributes
+            and attributes[key] not in (None, "")
+            and (key != "alarm" or bool(attributes[key]))
+            for key in self.skip_accuracy_filter_for
+        )
+
+    async def import_events(self, now: datetime) -> None:
+        """Serialize imports and advance the window only on a completed response."""
+        # A long startup can outlast the first timer. Wait for HA to arm its
+        # automation triggers before marking recovered events as delivered.
+        if (
+            self.hass.state is not CoreState.running
+            or not self.events
+            or not self.data
+            or self._closing
+            or self._event_lock.locked()
+        ):
+            return
+        async with self._event_lock:
+            end_time = max(now, self._last_event_import)
+            try:
+                events = await self.client.get_reports_events(
+                    devices=list(self.data),
+                    start_time=self._last_event_import,
+                    end_time=end_time,
+                    event_types=self.events,
+                    lookback=self._lookback(),
+                )
+            except MooxException:
+                LOGGER.debug("Event import unavailable, will retry the same interval")
+                return
+            if (
+                self.hass.state is not CoreState.running
+                or self._closing
+                or not isinstance(events, list)
+            ):
+                return
+
+            changed = False
+            safe = True
+            batch: set[tuple[int | str, str]] = set()
+            registry = dr.async_get(self.hass)
+            # Some history responses encode a numeric tracker ID as text.
+            # Keep the tracker ID and its original type in the HA event payload.
+            tracker_ids = {str(key): key for key in self.data}
+            for event in _chronological_events(events):
+                event_type = event.get("type")
+                reported_id = event.get("deviceId")
+                if not _valid_id(reported_id):
+                    continue
+                device_id = tracker_ids.get(str(reported_id))
+                if (
+                    not isinstance(event_type, str)
+                    or not event_type
+                    or (
+                        event_type not in self.events and "allEvents" not in self.events
+                    )
+                    or device_id is None
+                ):
+                    continue
+                event_id = _event_identifier(event)
+                # Identical type/time alone can describe different legitimate events.
+                if (
+                    isinstance(event_id, (int, str))
+                    and not isinstance(event_id, bool)
+                    and str(event_id).strip() not in ("", "0")
+                ):
+                    key = (device_id, str(event_id))
+                    if key in batch:
+                        continue
+                    batch.add(key)
+                    if key in self._seen:
+                        self._seen.move_to_end(key)
+                        continue
+                    self._seen[key] = None
+                    changed = True
+                else:
+                    safe = False
+                payload: dict[str, Any] = {
+                    "device_moox_id": device_id,
+                    "device_name": self.data[device_id]["device"].get("name"),
+                    "event": EVENTS.get(event_type, to_snake_case(event_type)),
+                    "type": event_type,
+                    "serverTime": event.get("eventTime")
+                    or event.get("serverTime")
+                    or event.get("fixTime"),
+                    "attributes": event.get("attributes") or {},
+                }
+                identifier = (DOMAIN, str(device_id))
+                if hasattr(registry, "async_get_device_by_identifier"):
+                    device = registry.async_get_device_by_identifier(
+                        identifier, self.config_entry.entry_id
+                    )
+                else:
+                    # Older registries can return a device from another entry.
+                    device = registry.async_get_device(identifiers={identifier})
+                    if (
+                        device is not None
+                        and self.config_entry.entry_id not in device.config_entries
+                    ):
+                        device = None
+                if device is not None:
+                    payload["device_id"] = device.id
+                self.hass.bus.async_fire(f"{DOMAIN}_event", payload)
+            # Trim after processing the entire batch so eviction cannot cause a
+            # duplicate within this response, even on a large fleet.
+            while len(self._seen) > EVENT_HISTORY_LIMIT:
+                self._seen.popitem(last=False)
+            safe = safe and len(batch) <= EVENT_HISTORY_LIMIT
+            if not safe or not self._overlap_safe:
+                # Restart overlap after the next clean interval. Never re-read
+                # an interval we cannot reliably deduplicate, even on reload.
+                self._event_floor = end_time
+                changed = True
+            self._overlap_safe = safe
+            self._last_event_import = end_time
+            self._import_started = True
+            if changed or end_time - self._last_checkpoint >= EVENT_RESUME_LIMIT:
+                await self._save_event_state()
