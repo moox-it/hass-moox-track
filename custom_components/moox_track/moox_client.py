@@ -18,16 +18,20 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, TypedDict
 
 import aiohttp
 from aiohttp import ClientSession, ClientTimeout
 
 LOGIN_RETRY_DELAY = 30.0
-LOGIN_BACKOFF_MULTIPLIER = 1.5
-MAX_BACKOFF_EXPONENT = 5
-AUTH_INTERNAL_RETRIES = 3
+
+
+def _utc_param(value: datetime, *, milliseconds: bool = False) -> str:
+    """Format UTC timestamps with one Z, accepting legacy naive UTC values."""
+    if value.tzinfo is not None:
+        value = value.astimezone(UTC).replace(tzinfo=None)
+    return value.isoformat(timespec="milliseconds" if milliseconds else "auto") + "Z"
 
 
 class MooxException(Exception):
@@ -64,6 +68,9 @@ class PositionModel(TypedDict, total=False):
     longitude: float
     altitude: float
     accuracy: float
+    fixTime: str
+    deviceTime: str
+    serverTime: str
     course: float
     speed: float
     attributes: dict[str, Any]
@@ -81,9 +88,14 @@ class GeofenceModel(TypedDict, total=False):
 class EventModel(TypedDict, total=False):
     """Event object from the API."""
 
-    deviceId: int
+    id: int | str
+    eventId: int | str | None
+    positionId: int | str
+    deviceId: int | str
     type: str
     eventTime: str
+    serverTime: str
+    fixTime: str
     attributes: dict[str, Any]
 
 
@@ -129,37 +141,10 @@ class MooxClient:
             connect=self.CONNECT_TIMEOUT,
             total=self.TOTAL_TIMEOUT,
         )
-        self._login_attempt_count = 0
-        self._last_login_attempt: datetime | None = None
+        self._generation = 0
         self._ever_authenticated = False
-        self._session_expiration_in_progress = False
-
-    def _mark_session_authenticated(self) -> None:
-        """Mark the current session as authenticated."""
-        self._authenticated = True
-        self._ever_authenticated = True
-        self._session_expiration_in_progress = False
-        self._login_attempt_count = 0
-
-    def _clear_auth_state_for_reauth(self) -> None:
-        """Clear auth state for re-authentication while preserving history."""
-        self._authenticated = False
-        self._session_expiration_in_progress = True
-        self._clear_session_cookies()
-
-    def _reset_for_credential_failure(self) -> None:
-        """Full reset after confirmed credential failure."""
-        self._authenticated = False
-        self._ever_authenticated = False
-        self._session_expiration_in_progress = False
-        self._clear_session_cookies()
-
-    def _clear_session_cookies(self) -> None:
-        """Clear session cookies."""
-        try:
-            self._session.cookie_jar.clear()
-        except Exception:
-            pass
+        self._retry_after = 0.0
+        self._login_failure: type[MooxException] = MooxConnectionException
 
     @property
     def base_url(self) -> str:
@@ -167,271 +152,138 @@ class MooxClient:
         return self._base_url
 
     @property
+    def uses_application_history(self) -> bool:
+        """Return whether the server uses the MOOX app's GPS-time reports."""
+        return self._host.casefold().rstrip(".") == "app.moox.it"
+
+    @property
     def ever_authenticated(self) -> bool:
-        """Return True if credentials have ever worked."""
+        """Return whether this client has successfully signed in."""
         return self._ever_authenticated
 
-    async def _wait_for_login_retry(self) -> None:
-        """Wait with exponential backoff before retry."""
-        if self._last_login_attempt is None:
-            return
+    @staticmethod
+    async def _is_session_error(response: aiohttp.ClientResponse) -> bool:
+        """Recognize MOOX's explicit error without logging response bodies."""
+        if response.status != 400:
+            return False
+        try:
+            data = json.loads(await response.text())
+        except ValueError:
+            return False
+        return isinstance(data, dict) and data.get("error") == "ERROR_004"
 
-        elapsed = (datetime.now() - self._last_login_attempt).total_seconds()
-        exponent = max(self._login_attempt_count - 2, 0)
-        base_delay = LOGIN_RETRY_DELAY * (
-            LOGIN_BACKOFF_MULTIPLIER ** min(exponent, MAX_BACKOFF_EXPONENT)
-        )
-        if elapsed < base_delay:
-            await asyncio.sleep(base_delay - elapsed)
+    async def _login(self) -> None:
+        """One login attempt. Only the login endpoint can reject credentials."""
+        try:
+            async with self._session.post(
+                f"{self._base_url}/session",
+                allow_redirects=False,
+                json={
+                    "email": self._username,
+                    "password": self._password,
+                    "remember_me": "true",
+                },
+                ssl=self._verify_ssl if self._ssl else False,
+                timeout=self._timeout,
+            ) as response:
+                if response.status == 200:
+                    return
+                if response.status == 401 or await self._is_session_error(response):
+                    raise MooxAuthenticationException("Credentials rejected")
+                raise MooxConnectionException(
+                    f"Login unavailable (HTTP {response.status})"
+                )
+        except (TimeoutError, aiohttp.ClientError) as err:
+            raise MooxConnectionException("Cannot reach login service") from err
 
-    async def _authenticate(
-        self, *, skip_rate_limit: bool = False, is_reauth: bool = False
-    ) -> None:
-        """Authenticate with the MOOX server."""
-        if self._authenticated:
-            return
-
+    async def _authenticate(self) -> int:
+        """Share success and failure across concurrent requests, without nested retries."""
         async with self._auth_lock:
             if self._authenticated:
-                return
-
-            self._login_attempt_count += 1
-
-            if not skip_rate_limit:
-                await self._wait_for_login_retry()
-            self._last_login_attempt = datetime.now()
-
-            last_error: Exception | None = None
-            for auth_attempt in range(AUTH_INTERNAL_RETRIES):
-                try:
-                    if is_reauth or auth_attempt > 0:
-                        self._clear_session_cookies()
-
-                    payload = {
-                        "email": self._username,
-                        "password": self._password,
-                        "remember_me": "true",
-                    }
-
-                    async with self._session.post(
-                        f"{self._base_url}/session",
-                        json=payload,
-                        ssl=self._verify_ssl if self._ssl else False,
-                        timeout=self._timeout,
-                    ) as response:
-                        if response.status == 200:
-                            self._mark_session_authenticated()
-                            return
-
-                        if response.status == 400:
-                            text = await response.text()
-                            try:
-                                error_data = json.loads(text)
-                                if isinstance(error_data, dict) and str(
-                                    error_data.get("error", "")
-                                ) == "ERROR_004":
-                                    if not self._ever_authenticated:
-                                        self._reset_for_credential_failure()
-                                    else:
-                                        self._authenticated = False
-                                        self._clear_session_cookies()
-                                    raise MooxAuthenticationException(
-                                        error_data.get(
-                                            "message", "Invalid email or password"
-                                        )
-                                    )
-                            except (json.JSONDecodeError, ValueError):
-                                pass
-                            last_error = MooxException(
-                                f"Authentication failed: {text}"
-                            )
-                            if auth_attempt < AUTH_INTERNAL_RETRIES - 1:
-                                await asyncio.sleep(min(2**auth_attempt, 5))
-                                continue
-                            self._authenticated = False
-                            self._session_expiration_in_progress = False
-                            self._clear_session_cookies()
-                            raise last_error
-
-                        if response.status >= 500:
-                            last_error = MooxConnectionException(
-                                f"Server error: {response.status}"
-                            )
-                            if auth_attempt < AUTH_INTERNAL_RETRIES - 1:
-                                await asyncio.sleep(min(2**auth_attempt, 5))
-                                continue
-                            raise last_error
-
-                        text = await response.text()
-                        last_error = MooxException(
-                            f"Authentication failed: {response.status}: {text}"
-                        )
-                        if auth_attempt < AUTH_INTERNAL_RETRIES - 1:
-                            await asyncio.sleep(min(2**auth_attempt, 5))
-                            continue
-                        raise last_error
-
-                except MooxAuthenticationException:
-                    raise
-                except asyncio.TimeoutError as err:
-                    last_error = MooxConnectionException(f"Timeout: {err}")
-                    if auth_attempt < AUTH_INTERNAL_RETRIES - 1:
-                        await asyncio.sleep(min(2**auth_attempt, 5))
-                        continue
-                    raise MooxConnectionException(
-                        f"Authentication timeout after {AUTH_INTERNAL_RETRIES} attempts"
-                    ) from err
-                except (
-                    aiohttp.ClientConnectorError,
-                    aiohttp.ServerConnectionError,
-                ) as err:
-                    last_error = MooxConnectionException(f"Connection error: {err}")
-                    if auth_attempt < AUTH_INTERNAL_RETRIES - 1:
-                        await asyncio.sleep(min(2**auth_attempt, 5))
-                        continue
-                    raise MooxConnectionException(
-                        f"Connection error after {AUTH_INTERNAL_RETRIES} attempts"
-                    ) from err
-                except aiohttp.ClientError as err:
-                    raise MooxException(f"Client error: {err}") from err
-
-            if last_error:
-                raise last_error
-            raise MooxException("Authentication failed")
+                return self._generation
+            loop = asyncio.get_running_loop()
+            if loop.time() < self._retry_after:
+                raise self._login_failure("Waiting for the next login attempt")
+            self._session.cookie_jar.clear()
+            try:
+                await self._login()
+            except MooxException as err:
+                self._retry_after = loop.time() + LOGIN_RETRY_DELAY
+                self._login_failure = type(err)
+                raise
+            self._generation += 1
+            self._authenticated = True
+            self._ever_authenticated = True
+            return self._generation
 
     async def _request(
         self,
         method: str,
         endpoint: str,
         params: dict[str, Any] | None = None,
-        retries: int = 3,
     ) -> Any:
-        """Make an authenticated request to the MOOX API."""
-        url = f"{self._base_url}/{endpoint}"
-        last_exception: Exception | None = None
-
-        request_had_valid_session = self._authenticated or self._ever_authenticated
-
-        is_reauth_attempt = False
-        needs_reauth = False
-        for attempt in range(retries):
+        """Allow one gateway retry and one session renewal, in either order."""
+        gateway_retried = False
+        auth_retried = False
+        while True:
+            generation = await self._authenticate()
             try:
-                await self._authenticate(
-                    skip_rate_limit=is_reauth_attempt or needs_reauth,
-                    is_reauth=is_reauth_attempt or needs_reauth,
-                )
-                is_reauth_attempt = False
-                needs_reauth = False
-
                 async with self._session.request(
                     method,
-                    url,
+                    f"{self._base_url}/{endpoint}",
+                    allow_redirects=False,
                     params=params,
                     ssl=self._verify_ssl if self._ssl else False,
                     timeout=self._timeout,
                 ) as response:
                     if 200 <= response.status < 300:
-                        self._session_expiration_in_progress = False
                         try:
-                            return await response.json()
+                            result = await response.json()
                         except (ValueError, aiohttp.ContentTypeError) as err:
-                            raise MooxException(f"Invalid JSON response: {err}") from err
-
-                    text = await response.text()
-
-                    if response.status == 400:
-                        try:
-                            error_data = json.loads(text)
-                            if isinstance(error_data, dict) and str(
-                                error_data.get("error", "")
-                            ) == "ERROR_004":
-                                session_was_valid = (
-                                    request_had_valid_session
-                                    or self._authenticated
-                                    or self._ever_authenticated
-                                    or self._session_expiration_in_progress
-                                )
-
-                                if session_was_valid:
-                                    self._clear_auth_state_for_reauth()
-                                    needs_reauth = True
-                                    if attempt < retries - 1:
-                                        is_reauth_attempt = True
-                                        await asyncio.sleep(min(2**attempt, 10))
-                                        continue
-                                    raise MooxSessionExpiredException(
-                                        "Session expired after max retries"
-                                    )
-
-                                self._reset_for_credential_failure()
-                                raise MooxAuthenticationException(
-                                    error_data.get("message", "Invalid credentials")
-                                )
-                        except (json.JSONDecodeError, ValueError):
-                            pass
-                        raise MooxException(f"API error 400: {text}")
-
-                    if response.status >= 500:
-                        if attempt < retries - 1:
-                            last_exception = MooxConnectionException(
-                                f"Server error {response.status}"
-                            )
-                            await asyncio.sleep(min(2**attempt, 10))
-                            continue
-                        raise MooxConnectionException(
-                            f"Server error after {retries} attempts"
-                        )
-
-                    raise MooxException(f"API error {response.status}: {text}")
-
-            except MooxSessionExpiredException:
-                self._authenticated = False
-                needs_reauth = True
-                if attempt < retries - 1:
-                    is_reauth_attempt = True
-                    last_exception = MooxSessionExpiredException("Session expired")
-                    await asyncio.sleep(min(2**attempt, 10))
-                    continue
-                raise
-            except MooxAuthenticationException:
-                raise
-            except asyncio.TimeoutError as err:
-                if attempt < retries - 1:
-                    last_exception = MooxConnectionException(f"Timeout: {err}")
-                    await asyncio.sleep(min(2**attempt, 10))
-                    continue
-                raise MooxConnectionException(
-                    f"Timeout after {retries} attempts"
-                ) from err
-            except aiohttp.ClientConnectorError as err:
-                if attempt < retries - 1:
-                    last_exception = MooxConnectionException(f"Connection error: {err}")
-                    await asyncio.sleep(min(2**attempt, 10))
-                    continue
-                raise MooxConnectionException(
-                    f"Connection error after {retries} attempts"
-                ) from err
-            except MooxConnectionException:
-                if attempt < retries - 1:
-                    await asyncio.sleep(min(2**attempt, 10))
-                    continue
-                raise
-            except aiohttp.ClientError as err:
-                if isinstance(err, aiohttp.ServerConnectionError):
-                    if attempt < retries - 1:
-                        last_exception = MooxConnectionException(
-                            f"Server connection error: {err}"
-                        )
-                        await asyncio.sleep(min(2**attempt, 10))
+                            raise MooxException("Invalid JSON response") from err
+                        if endpoint == "server":
+                            if not isinstance(result, dict):
+                                raise MooxException("Invalid server information")
+                            return result
+                        if not isinstance(result, list):
+                            raise MooxException(f"Invalid {endpoint} response")
+                        # A single bad row should not discard a valid fleet report.
+                        rows = [row for row in result if isinstance(row, dict)]
+                        if result and not rows:
+                            raise MooxException(f"Invalid {endpoint} response")
+                        return rows
+                    if (
+                        not gateway_retried
+                        and method == "GET"
+                        and response.status in (502, 503, 504)
+                        and not response.headers.get("Retry-After")
+                    ):
+                        # A gateway outage by itself does not invalidate the session.
+                        gateway_retried = True
+                        response.release()
+                        await asyncio.sleep(1)
                         continue
-                    raise MooxConnectionException(
-                        f"Server connection error after {retries} attempts"
-                    ) from err
-                raise MooxException(f"Client error: {err}") from err
-
-        if last_exception:
-            raise last_exception
-        raise MooxException("Request failed")
+                    if response.status != 401 and not await self._is_session_error(
+                        response
+                    ):
+                        raise MooxConnectionException(
+                            f"{endpoint} unavailable (HTTP {response.status})"
+                        )
+                    # An older in-flight response must not invalidate a newer session.
+                    if generation == self._generation and self._authenticated:
+                        self._authenticated = False
+                        if auth_retried:
+                            self._retry_after = (
+                                asyncio.get_running_loop().time() + LOGIN_RETRY_DELAY
+                            )
+                            self._login_failure = MooxSessionExpiredException
+                    if auth_retried:
+                        raise MooxSessionExpiredException(
+                            "Session expired after renewal"
+                        )
+                    auth_retried = True
+            except (TimeoutError, aiohttp.ClientError) as err:
+                raise MooxConnectionException(f"Cannot reach {endpoint}") from err
 
     async def get_devices(self) -> list[DeviceModel]:
         """Get all devices from the MOOX server."""
@@ -455,28 +307,38 @@ class MooxClient:
         start_time: datetime | None,
         end_time: datetime,
         event_types: list[str],
+        *,
+        lookback: timedelta = timedelta(),
     ) -> list[EventModel]:
-        """Get events from the MOOX server."""
+        """Read a completed interval plus a bounded margin for late event IDs."""
         if not devices:
             return []
 
+        # The web app exposes a different report API from older custom servers.
+        application = self.uses_application_history
         params: dict[str, Any] = {
             "deviceId": devices,
-            "to": end_time.isoformat() + "Z",
+            "to": _utc_param(end_time, milliseconds=application),
         }
-
-        if event_types:
-            valid_event_types = [str(et) for et in event_types if et is not None]
-            if valid_event_types:
-                params["type"] = ",".join(valid_event_types)
-
         if start_time:
-            params["from"] = start_time.isoformat() + "Z"
+            params["from"] = _utc_param(start_time - lookback, milliseconds=application)
 
-        try:
-            return await self._request("GET", "reports/events", params=params)
-        except MooxException:
-            return []
+        selected = list(dict.fromkeys(t for t in event_types if t))
+        if application:
+            # One scalar filter only. The coordinator matches exact selected types.
+            params["type"] = selected[0] if len(selected) == 1 else "allEvents"
+            params["show_received_config"] = (
+                "true"
+                if "commandResult" in selected or "allEvents" in selected
+                else "false"
+            )
+            params["geojson"] = "false"
+            params["limit"] = 0
+            return await self._request("GET", "report_events", params=params)
+
+        if selected:
+            params["type"] = ",".join(selected)
+        return await self._request("GET", "reports/events", params=params)
 
     async def close_websocket(self) -> None:
         """Close the WebSocket connection if open."""

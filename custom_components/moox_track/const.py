@@ -32,6 +32,7 @@ ATTR_TRACKER = "tracker"
 ATTR_MOOX_ID = "moox_id"
 
 CONF_MAX_ACCURACY = "max_accuracy"
+CONF_REQUIRE_ACCURACY = "require_accuracy"
 CONF_CUSTOM_ATTRIBUTES = "custom_attributes"
 CONF_EVENTS = "events"
 CONF_SKIP_ACCURACY_FILTER_FOR = "skip_accuracy_filter_for"
@@ -39,13 +40,8 @@ CONF_UPDATE_INTERVAL = "update_interval"
 CONF_EMAIL = "email"
 CONF_USERNAME_DEPRECATED = "username"
 
-# Grace period before escalating errors to user
-# For credentials that previously worked: wait longer (server might be temporarily down)
-AUTH_FAILURE_GRACE_PERIOD_HOURS = 12
-
-# For credentials that NEVER worked: shorter grace period then prompt reauth
-# This handles the case where we can't tell if it's wrong password or server down
-AUTH_NEVER_WORKED_GRACE_PERIOD_HOURS = 1
+CONF_LEGACY_ALARM_STATES = "legacy_alarm_states"
+CONF_LEGACY_DTC_ZERO = "legacy_dtc_zero"
 
 EVENTS = {
     "deviceMoving": "device_moving",

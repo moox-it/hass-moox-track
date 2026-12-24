@@ -16,17 +16,18 @@ limitations under the License.
 
 from __future__ import annotations
 
-from typing import Any
-
 from homeassistant.components.device_tracker import SourceType, TrackerEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import ATTR_CATEGORY, ATTR_MOOX_ID, ATTR_TRACKER, DOMAIN
-from .coordinator import MooxServerCoordinator
+from .coordinator import MooxServerCoordinatorDataDevice
 from .entity import MooxServerEntity
 from .helpers import get_coordinator_from_entry
+
+# All read-only entities share the coordinator's snapshot.
+PARALLEL_UPDATES = 0
 
 
 async def async_setup_entry(
@@ -45,9 +46,7 @@ async def async_setup_entry(
         for device_id, device_data in coordinator.data.items():
             if device_id in processed_device_ids:
                 continue
-            new_entities.append(
-                MooxDeviceTracker(coordinator, device_data["device"])
-            )
+            new_entities.append(MooxDeviceTracker(coordinator, device_data["device"]))
             processed_device_ids.add(device_id)
         if new_entities:
             async_add_entities(new_entities)
@@ -63,31 +62,17 @@ class MooxDeviceTracker(MooxServerEntity, TrackerEntity):
     _attr_name = "[01·TRK]"
     _attr_source_type = SourceType.GPS
 
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        """Return device specific attributes."""
-        device = self.moox_device or {}
-        return {
-            **self.moox_attributes,
+    def _apply_data(self, data: MooxServerCoordinatorDataDevice) -> None:
+        device = data["device"]
+        position = data["position"]
+        self._attr_extra_state_attributes = {
+            **data["attributes"],
             ATTR_CATEGORY: device.get("category"),
             ATTR_MOOX_ID: device.get("id"),
             ATTR_TRACKER: DOMAIN,
         }
-
-    @property
-    def latitude(self) -> float | None:
-        """Return latitude value of the device."""
-        position = self.moox_position or {}
-        return position.get("latitude")
-
-    @property
-    def longitude(self) -> float | None:
-        """Return longitude value of the device."""
-        position = self.moox_position or {}
-        return position.get("longitude")
-
-    @property
-    def location_accuracy(self) -> float | None:
-        """Return the GPS accuracy of the device."""
-        position = self.moox_position or {}
-        return position.get("accuracy")
+        if data["retained_fix"]:
+            self._attr_extra_state_attributes["moox_fix_retained"] = True
+        self._attr_latitude = position.get("latitude")
+        self._attr_longitude = position.get("longitude")
+        self._attr_location_accuracy = position.get("accuracy") or 0

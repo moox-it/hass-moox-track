@@ -1,5 +1,14 @@
-
 .DS_Store
-
-# Development documentation (not uploaded to GitHub)
 docs_dev/
+
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.venv/
+.coverage*
+.env
+.env.*
+*.log
+*.zip
+*.command
+.storage/

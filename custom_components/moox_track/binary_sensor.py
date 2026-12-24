@@ -29,11 +29,13 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .coordinator import MooxServerCoordinator
+from .coordinator import MooxServerCoordinator, MooxServerCoordinatorDataDevice
 from .entity import MooxServerEntity
 from .helpers import get_coordinator_from_entry
 from .moox_client import DeviceModel, PositionModel
 
+# All read-only entities share the coordinator's snapshot.
+PARALLEL_UPDATES = 0
 _T = TypeVar("_T")
 
 
@@ -93,7 +95,7 @@ BINARY_SENSOR_DESCRIPTIONS: tuple[MooxBinarySensorEntityDescription[Any], ...] =
         translation_key="status",
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=True,
-        value_fn=lambda x: None if (s := x["status"]) == "unknown" else s == "online",
+        value_fn=lambda x: {"online": True, "offline": False}.get(x.get("status", "")),
     ),
     MooxBinarySensorEntityDescription[PositionModel](
         key="attributes.di1",
@@ -143,7 +145,6 @@ class MooxBinarySensor(MooxServerEntity, BinarySensorEntity, Generic[_T]):
     """Represent a MOOX binary sensor."""
 
     _attr_has_entity_name = True
-    entity_description: MooxBinarySensorEntityDescription[_T]
 
     def __init__(
         self,
@@ -154,12 +155,11 @@ class MooxBinarySensor(MooxServerEntity, BinarySensorEntity, Generic[_T]):
         """Initialize the binary sensor."""
         super().__init__(coordinator, device)
         self.entity_description = description
+        self._description = description
         safe_key = description.key.replace(".", "_")
         self._attr_unique_id = f"{self.device_id}_{description.data_key}_{safe_key}"
 
-    @property
-    def is_on(self) -> bool | None:
-        """Return True if the binary sensor is on."""
-        return self.entity_description.value_fn(
-            getattr(self, f"moox_{self.entity_description.data_key}")
-        )
+    def _apply_data(self, data: MooxServerCoordinatorDataDevice) -> None:
+        description = self._description
+        source: Any = data[description.data_key]
+        self._attr_is_on = description.value_fn(source)

@@ -20,7 +20,6 @@ from datetime import timedelta
 from typing import cast
 
 from aiohttp import CookieJar
-
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     CONF_HOST,
@@ -28,14 +27,16 @@ from homeassistant.const import (
     CONF_PORT,
     CONF_SSL,
     CONF_VERIFY_SSL,
+    CONF_WEBHOOK_ID,
     Platform,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.storage import Store
 
-from .const import CONF_EMAIL, CONF_EVENTS, CONF_USERNAME_DEPRECATED, LOGGER
+from .const import CONF_EMAIL, CONF_EVENTS, CONF_USERNAME_DEPRECATED, DOMAIN, LOGGER
 from .coordinator import MooxServerCoordinator
 from .moox_client import MooxClient
 
@@ -70,7 +71,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             client_session=client_session,
             host=entry.data.get(CONF_HOST, "app.moox.it"),
             port=entry.data.get(CONF_PORT, 443),
-            username=email,
+            username=email.strip(),
             password=entry.data[CONF_PASSWORD],
             ssl=ssl,
             verify_ssl=verify_ssl,
@@ -81,7 +82,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.runtime_data = coordinator
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    entry.async_on_unload(entry.add_update_listener(async_reload_entry))
 
     if entry.options.get(CONF_EVENTS):
         entry.async_on_unload(
@@ -112,41 +112,29 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return unload_ok
 
 
-async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Handle an options update."""
-    await hass.config_entries.async_reload(entry.entry_id)
-
-
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Migrate config entry from older versions."""
-    LOGGER.debug("Migrating MOOX Track config entry from version %s", entry.version)
-    version = entry.version
+    """Keep the original entry and its entity registry during upgrades."""
+    if entry.version > 2:
+        return False
+    data = dict(entry.data)
+    email = _get_email_from_entry(entry)
+    if email:
+        data[CONF_EMAIL] = email
+        data.pop(CONF_USERNAME_DEPRECATED, None)
+    elif CONF_WEBHOOK_ID not in data:
+        LOGGER.error("Cannot identify the legacy MOOX configuration")
+        return False
 
-    if version < 1:
-        data = dict(entry.data)
-        if CONF_USERNAME_DEPRECATED not in data or CONF_PASSWORD not in data:
-            return False
-        if CONF_HOST not in data:
-            data[CONF_HOST] = "app.moox.it"
-        if CONF_PORT not in data:
-            data[CONF_PORT] = 443
-        if CONF_SSL not in data:
-            data[CONF_SSL] = True
-        if CONF_VERIFY_SSL not in data:
-            data[CONF_VERIFY_SSL] = True
-        hass.config_entries.async_update_entry(entry, data=data, version=1)
-        version = 1
-        LOGGER.info("Migrated MOOX Track config entry to version 1")
-
-    if version < 2:
-        data = dict(entry.data)
-        if CONF_USERNAME_DEPRECATED in data:
-            data[CONF_EMAIL] = data[CONF_USERNAME_DEPRECATED]
-            del data[CONF_USERNAME_DEPRECATED]
-        elif CONF_EMAIL not in data:
-            LOGGER.error("Cannot migrate MOOX Track config entry: missing email")
-            return False
-        hass.config_entries.async_update_entry(entry, data=data, version=2)
-        LOGGER.info("Migrated MOOX Track config entry to version 2")
-
+    # Webhook installations have no credentials. Setup starts the reauth flow.
+    data.setdefault(CONF_HOST, "app.moox.it")
+    data.setdefault(CONF_PORT, 443)
+    data.setdefault(CONF_SSL, True)
+    data.setdefault(CONF_VERIFY_SSL, True)
+    hass.config_entries.async_update_entry(entry, data=data, version=2)
     return True
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Discard local import state only on removal, never on a reload."""
+    for suffix in ("events", "auth_failure_state"):
+        await Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.{suffix}").async_remove()

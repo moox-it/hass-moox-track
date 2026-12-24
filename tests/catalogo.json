@@ -1,0 +1,16 @@
+{
+  "368653916": {
+    "description": "Vehicle tracking, geofences and alerts from MOOX Track in Home Assistant.",
+    "domain": "moox_track",
+    "etag_repository": "W/\"synthetic\"",
+    "full_name": "moox-it/hass-moox-track",
+    "last_commit": "1e206f9",
+    "last_fetched": 1797453295,
+    "last_updated": "2025-11-27T18:32:39Z",
+    "last_version": "2.0.2",
+    "manifest": {
+      "name": "MOOX-Track"
+    },
+    "manifest_name": "MOOX Track"
+  }
+}

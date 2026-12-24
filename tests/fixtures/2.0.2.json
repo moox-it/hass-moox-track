@@ -1,0 +1,397 @@
+{
+  "GOLDENen": {
+    "101": [
+      "device_tracker.provauno_01_trk",
+      false
+    ],
+    "101_device_status": [
+      "binary_sensor.provauno_90_dia_status",
+      false
+    ],
+    "101_geofence_name": [
+      "sensor.provauno_02_loc_geofence",
+      false
+    ],
+    "101_position_accuracy": [
+      "sensor.provauno_04_fix_accuracy",
+      false
+    ],
+    "101_position_alarms": [
+      "sensor.provauno_09_alm_alarms",
+      false
+    ],
+    "101_position_altitude": [
+      "sensor.provauno_03_gps_altitude",
+      false
+    ],
+    "101_position_attributes_batteryLevel": [
+      "sensor.provauno_90_dia_battery_level",
+      true
+    ],
+    "101_position_attributes_di1": [
+      "binary_sensor.provauno_06_io_digital_input_1",
+      true
+    ],
+    "101_position_attributes_event": [
+      "sensor.provauno_08_log_event",
+      false
+    ],
+    "101_position_attributes_ignition": [
+      "binary_sensor.provauno_06_io_ignition",
+      false
+    ],
+    "101_position_attributes_io281": [
+      "sensor.provauno_11_obd_diagnostic_trouble_codes",
+      true
+    ],
+    "101_position_attributes_io30": [
+      "sensor.provauno_11_obd_diagnostic_trouble_codes_count",
+      true
+    ],
+    "101_position_attributes_io36": [
+      "sensor.provauno_11_obd_rpm",
+      true
+    ],
+    "101_position_attributes_io48": [
+      "sensor.provauno_11_obd_fuel_level",
+      true
+    ],
+    "101_position_attributes_motion": [
+      "binary_sensor.provauno_05_mov_motion",
+      false
+    ],
+    "101_position_attributes_odometer": [
+      "sensor.provauno_08_log_odometer",
+      false
+    ],
+    "101_position_attributes_out1": [
+      "binary_sensor.provauno_06_io_output_1",
+      false
+    ],
+    "101_position_attributes_power": [
+      "sensor.provauno_07_sys_power",
+      false
+    ],
+    "101_position_attributes_rssi": [
+      "sensor.provauno_07_sys_rssi",
+      false
+    ],
+    "101_position_attributes_sat": [
+      "sensor.provauno_07_sys_satellites",
+      false
+    ],
+    "101_position_configuration_received": [
+      "sensor.provauno_12_cfg_configuration_received",
+      true
+    ],
+    "101_position_course": [
+      "sensor.provauno_04_fix_course",
+      false
+    ],
+    "101_position_deviceTime": [
+      "sensor.provauno_91_dia_device_time",
+      true
+    ],
+    "101_position_event_raw": [
+      "sensor.provauno_90_dia_event_raw",
+      true
+    ],
+    "101_position_fixTime": [
+      "sensor.provauno_91_dia_fix_time",
+      true
+    ],
+    "101_position_lastGpsFix_accuracy": [
+      "sensor.provauno_93_dia_last_gps_fix_accuracy",
+      true
+    ],
+    "101_position_lastGpsFix_altitude": [
+      "sensor.provauno_92_dia_last_gps_fix_altitude",
+      true
+    ],
+    "101_position_lastGpsFix_course": [
+      "sensor.provauno_93_dia_last_gps_fix_course",
+      true
+    ],
+    "101_position_lastGpsFix_deviceTime": [
+      "sensor.provauno_94_dia_last_gps_fix_device_time",
+      true
+    ],
+    "101_position_lastGpsFix_fixTime": [
+      "sensor.provauno_94_dia_last_gps_fix_fix_time",
+      true
+    ],
+    "101_position_lastGpsFix_latitude": [
+      "sensor.provauno_92_dia_last_gps_fix_latitude",
+      true
+    ],
+    "101_position_lastGpsFix_longitude": [
+      "sensor.provauno_92_dia_last_gps_fix_longitude",
+      true
+    ],
+    "101_position_lastGpsFix_serverTime": [
+      "sensor.provauno_94_dia_last_gps_fix_server_time",
+      true
+    ],
+    "101_position_lastGpsFix_speed": [
+      "sensor.provauno_93_dia_last_gps_fix_speed",
+      true
+    ],
+    "101_position_lastGpsFix_speed_kmh": [
+      "sensor.provauno_93_dia_last_gps_fix_speed_km_h",
+      true
+    ],
+    "101_position_latitude": [
+      "sensor.provauno_03_gps_latitude",
+      false
+    ],
+    "101_position_longitude": [
+      "sensor.provauno_03_gps_longitude",
+      false
+    ],
+    "101_position_serverTime": [
+      "sensor.provauno_91_dia_server_time",
+      true
+    ],
+    "101_position_speed": [
+      "sensor.provauno_05_mov_speed_kn",
+      true
+    ],
+    "101_position_speed_kmh": [
+      "sensor.provauno_05_mov_speed_km_h",
+      false
+    ],
+    "101_position_warnings": [
+      "sensor.provauno_10_wrn_warnings",
+      false
+    ]
+  },
+  "GOLDENit": {
+    "101": [
+      "device_tracker.provauno_01_trk",
+      false
+    ],
+    "101_device_status": [
+      "binary_sensor.provauno_90_dia_stato",
+      false
+    ],
+    "101_geofence_name": [
+      "sensor.provauno_02_loc_area_geografica",
+      false
+    ],
+    "101_position_accuracy": [
+      "sensor.provauno_04_fix_precisione",
+      false
+    ],
+    "101_position_alarms": [
+      "sensor.provauno_09_alm_allarmi",
+      false
+    ],
+    "101_position_altitude": [
+      "sensor.provauno_03_gps_altitudine",
+      false
+    ],
+    "101_position_attributes_batteryLevel": [
+      "sensor.provauno_90_dia_livello_batteria",
+      true
+    ],
+    "101_position_attributes_di1": [
+      "binary_sensor.provauno_06_io_ingresso_digitale_1",
+      true
+    ],
+    "101_position_attributes_event": [
+      "sensor.provauno_08_log_evento",
+      false
+    ],
+    "101_position_attributes_ignition": [
+      "binary_sensor.provauno_06_io_accensione",
+      false
+    ],
+    "101_position_attributes_io281": [
+      "sensor.provauno_11_obd_codici_errore_diagnostici",
+      true
+    ],
+    "101_position_attributes_io30": [
+      "sensor.provauno_11_obd_numero_codici_errore",
+      true
+    ],
+    "101_position_attributes_io36": [
+      "sensor.provauno_11_obd_giri_motore",
+      true
+    ],
+    "101_position_attributes_io48": [
+      "sensor.provauno_11_obd_livello_carburante",
+      true
+    ],
+    "101_position_attributes_motion": [
+      "binary_sensor.provauno_05_mov_movimento",
+      false
+    ],
+    "101_position_attributes_odometer": [
+      "sensor.provauno_08_log_contachilometri",
+      false
+    ],
+    "101_position_attributes_out1": [
+      "binary_sensor.provauno_06_io_uscita_1",
+      false
+    ],
+    "101_position_attributes_power": [
+      "sensor.provauno_07_sys_alimentazione",
+      false
+    ],
+    "101_position_attributes_rssi": [
+      "sensor.provauno_07_sys_rssi",
+      false
+    ],
+    "101_position_attributes_sat": [
+      "sensor.provauno_07_sys_satelliti",
+      false
+    ],
+    "101_position_configuration_received": [
+      "sensor.provauno_12_cfg_configurazione_ricevuta",
+      true
+    ],
+    "101_position_course": [
+      "sensor.provauno_04_fix_direzione",
+      false
+    ],
+    "101_position_deviceTime": [
+      "sensor.provauno_91_dia_ora_dispositivo",
+      true
+    ],
+    "101_position_event_raw": [
+      "sensor.provauno_90_dia_evento_grezzo",
+      true
+    ],
+    "101_position_fixTime": [
+      "sensor.provauno_91_dia_ora_fix",
+      true
+    ],
+    "101_position_lastGpsFix_accuracy": [
+      "sensor.provauno_93_dia_ultima_posizione_gps_precisione",
+      true
+    ],
+    "101_position_lastGpsFix_altitude": [
+      "sensor.provauno_92_dia_ultima_posizione_gps_altitudine",
+      true
+    ],
+    "101_position_lastGpsFix_course": [
+      "sensor.provauno_93_dia_ultima_posizione_gps_direzione",
+      true
+    ],
+    "101_position_lastGpsFix_deviceTime": [
+      "sensor.provauno_94_dia_ultima_posizione_gps_ora_dispositivo",
+      true
+    ],
+    "101_position_lastGpsFix_fixTime": [
+      "sensor.provauno_94_dia_ultima_posizione_gps_ora_fix",
+      true
+    ],
+    "101_position_lastGpsFix_latitude": [
+      "sensor.provauno_92_dia_ultima_posizione_gps_latitudine",
+      true
+    ],
+    "101_position_lastGpsFix_longitude": [
+      "sensor.provauno_92_dia_ultima_posizione_gps_longitudine",
+      true
+    ],
+    "101_position_lastGpsFix_serverTime": [
+      "sensor.provauno_94_dia_ultima_posizione_gps_ora_server",
+      true
+    ],
+    "101_position_lastGpsFix_speed": [
+      "sensor.provauno_93_dia_ultima_posizione_gps_velocita",
+      true
+    ],
+    "101_position_lastGpsFix_speed_kmh": [
+      "sensor.provauno_93_dia_ultima_posizione_gps_velocita_km_h",
+      true
+    ],
+    "101_position_latitude": [
+      "sensor.provauno_03_gps_latitudine",
+      false
+    ],
+    "101_position_longitude": [
+      "sensor.provauno_03_gps_longitudine",
+      false
+    ],
+    "101_position_serverTime": [
+      "sensor.provauno_91_dia_ora_server",
+      true
+    ],
+    "101_position_speed": [
+      "sensor.provauno_05_mov_velocita_nodi",
+      true
+    ],
+    "101_position_speed_kmh": [
+      "sensor.provauno_05_mov_velocita_km_h",
+      false
+    ],
+    "101_position_warnings": [
+      "sensor.provauno_10_wrn_avvisi",
+      false
+    ]
+  },
+  "ALARMS": {
+    "accident": "Possible Accident Detected",
+    "bonnet": "Bonnet",
+    "door": "Door",
+    "fallDown": "Falldown",
+    "fatigueDriving": "Fatiguedriving",
+    "fault": "Vehicle Failure Code Detected",
+    "footBrake": "Footbrake",
+    "fuelLeak": "Fuelleak",
+    "general": "General Alarm",
+    "geofence": "Area",
+    "geofenceEnter": "Geofenceenter",
+    "geofenceExit": "Geofenceexit",
+    "gpsAntennaCut": "Gpsantennacut",
+    "hardAcceleration": "Hardacceleration",
+    "hardBraking": "Hardbraking",
+    "hardCornering": "Hardcornering",
+    "highRpm": "Highrpm",
+    "idle": "Excessive Idling",
+    "jamming": "Possible Jamming Attempt Detected",
+    "laneChange": "Lanechange",
+    "lock": "Lock",
+    "lowBattery": "Lowbattery",
+    "lowPower": "Lowpower",
+    "lowspeed": "Low Speed",
+    "movement": "Movement",
+    "overspeed": "Overspeed",
+    "parking": "Parking",
+    "powerCut": "Powercut",
+    "powerOff": "Poweroff",
+    "powerOn": "Poweron",
+    "powerRestored": "Powerrestored",
+    "removing": "Removing",
+    "shock": "Impact",
+    "sos": "SOS",
+    "tampering": "Tampering",
+    "temperature": "Temperature",
+    "tow": "Possible Vehicle Towing Detected",
+    "unlock": "Unlock",
+    "vibration": "Vibration"
+  },
+  "EVENTS": {
+    "deviceMoving": "device_moving",
+    "commandResult": "command_result",
+    "deviceFuelDrop": "device_fuel_drop",
+    "deviceFuelIncrease": "device_fuel_increase",
+    "geofenceEnter": "geofence_enter",
+    "deviceOffline": "device_offline",
+    "deviceInactive": "device_inactive",
+    "driverChanged": "driver_changed",
+    "geofenceExit": "geofence_exit",
+    "deviceOverspeed": "device_overspeed",
+    "deviceOnline": "device_online",
+    "deviceStopped": "device_stopped",
+    "maintenance": "maintenance",
+    "alarm": "alarm",
+    "textMessage": "text_message",
+    "deviceUnknown": "device_unknown",
+    "ignitionOff": "ignition_off",
+    "ignitionOn": "ignition_on",
+    "queuedCommandSent": "queued_command_sent",
+    "media": "media"
+  }
+}

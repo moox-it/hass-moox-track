@@ -1,0 +1,7 @@
+# Include only integration files, user guides and notices in source archives.
+/.gitattributes export-ignore
+/.github export-ignore
+/.gitignore export-ignore
+/assets export-ignore
+/pyproject.toml export-ignore
+/tests export-ignore

@@ -16,7 +16,10 @@ limitations under the License.
 
 from __future__ import annotations
 
+from math import isfinite
 from typing import TYPE_CHECKING, Any, Iterable, cast
+
+from homeassistant.const import MAX_LENGTH_STATE_STATE
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -34,19 +37,35 @@ def get_device(device_id: int, devices: list[DeviceModel]) -> DeviceModel | None
     )
 
 
-def _normalize_id_list(raw_ids: Iterable[Any] | None) -> list[int]:
-    """Normalize an iterable of raw IDs to a list of int."""
-    if raw_ids is None:
-        return []
-    result: list[int] = []
-    for raw in raw_ids:
-        if raw is None:
-            continue
+def finite_number(value: Any) -> float | None:
+    """Keep numeric strings, but never turn a flag or invalid value into a reading."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if isfinite(number) else None
+
+
+def _integer_code(value: object) -> int | None:
+    """Parse an integer ID or code without truncating floats or accepting flags."""
+    if type(value) is int:
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str) and value.strip().isdecimal():
         try:
-            result.append(int(raw))
-        except (ValueError, TypeError):
-            continue
-    return result
+            return int(value)
+        except ValueError:
+            # Python limits the size of decimal input.
+            return None
+    return None
+
+
+def _normalize_id_list(raw_ids: Iterable[Any]) -> list[int]:
+    """Accept only positive geofence IDs."""
+    return [n for raw in raw_ids if (n := _integer_code(raw)) is not None and n > 0]
 
 
 def get_first_geofence(
@@ -60,14 +79,11 @@ def get_first_geofence(
     if not normalized_target:
         return None
     for geofence in geofences:
-        geofence_id = geofence.get("id")
-        if geofence_id is None:
-            continue
-        try:
-            if int(geofence_id) in normalized_target:
-                return geofence
-        except (ValueError, TypeError):
-            continue
+        if (
+            isinstance(geofence, dict)
+            and _integer_code(geofence.get("id")) in normalized_target
+        ):
+            return geofence
     return None
 
 
@@ -75,7 +91,7 @@ def get_geofence_ids(
     device: DeviceModel,
     position: PositionModel,
 ) -> list[int]:
-    """Return geofence IDs from position or device."""
+    """An explicit empty position list clears older device membership."""
     geofence_ids = position.get("geofenceIds")
     if isinstance(geofence_ids, list):
         return _normalize_id_list(geofence_ids)
@@ -98,12 +114,19 @@ def get_coordinator_from_entry(entry: ConfigEntry) -> MooxServerCoordinator:
 
 
 def convert_event_code_to_text(
-    event_code: int | None,
+    event_code: object,
     attributes: dict[str, Any],
 ) -> str | None:
     """Convert numeric event code to readable text."""
-    if event_code is None or event_code == 0 or event_code == "":
+    code = _integer_code(event_code)
+    if code == 0:
         return None
+    if code is None:
+        # Preserve text from older trackers without turning objects into states.
+        if not isinstance(event_code, str) or not event_code.strip():
+            return None
+        fallback = f"Unknown Event ({event_code})"
+        return fallback if len(fallback) <= MAX_LENGTH_STATE_STATE else None
     event_map = {
         239: "Ignition Event",
         240: "Motion Event",
@@ -111,7 +134,8 @@ def convert_event_code_to_text(
         249: "Jamming Event",
         252: "Battery Event",
     }
-    return event_map.get(event_code, f"Unknown Event ({event_code})")
+    label = event_map.get(code, f"Unknown Event ({code})")
+    return label if len(label) <= MAX_LENGTH_STATE_STATE else None
 
 
 ALARM_MAP = {
@@ -157,22 +181,29 @@ ALARM_MAP = {
 }
 
 
+_ALARM_LABELS = {key.casefold(): label for key, label in ALARM_MAP.items()}
+
+
 def detect_alarms(
     attributes: dict[str, Any],
     position: PositionModel,
+    *,
+    legacy: bool = False,
 ) -> list[str]:
-    """Detect alarms from attributes."""
+    """Keep exact historical spelling for installations relying on it."""
     alarm_value = attributes.get("alarm")
-    if not alarm_value:
+    if not isinstance(alarm_value, str) or not alarm_value.strip():
         return []
+    alarm_value = alarm_value.strip()
 
-    alarm_str = str(alarm_value).lower()
-    alarm_description = ALARM_MAP.get(alarm_str)
+    labels = ALARM_MAP if legacy else _ALARM_LABELS
+    alarm_description = labels.get(alarm_value.lower())
 
     if alarm_description:
         return [alarm_description]
 
-    return [str(alarm_value).title()]
+    label = alarm_value.title()
+    return [label] if len(label) <= MAX_LENGTH_STATE_STATE else []
 
 
 def detect_warnings(
@@ -180,38 +211,28 @@ def detect_warnings(
     position: PositionModel,
 ) -> list[str]:
     """Detect warning conditions from attributes."""
-    warnings: list[str] = []
-    sleep_mode = attributes.get("io200")
-    is_sleep_mode = sleep_mode is not None and sleep_mode != 0
+    sleep_mode = finite_number(attributes.get("io200"))
+    if sleep_mode is not None and sleep_mode > 0:
+        return ["Sleep Mode Active"]
 
     result = attributes.get("result")
-    if result is not None and result != "" and not is_sleep_mode:
-        warnings.append("Configuration Received")
-        return warnings
+    if isinstance(result, str) and result.strip():
+        return ["Configuration Received"]
 
     sat = attributes.get("sat")
-    rssi = attributes.get("rssi")
+    rssi = finite_number(attributes.get("rssi"))
+    if (sat is None or finite_number(sat) == 0) and rssi is not None and rssi > 0:
+        return ["Approximate Position"]
 
-    rssi_numeric = None
-    if rssi is not None:
-        try:
-            rssi_numeric = float(rssi)
-        except (ValueError, TypeError):
-            pass
+    return []
 
-    if (
-        (sat is None or sat == 0)
-        and rssi_numeric is not None
-        and rssi_numeric > 0
-        and not is_sleep_mode
-    ):
-        warnings.append("Approximate Position")
-        return warnings
 
-    if is_sleep_mode:
-        warnings.append("Sleep Mode Active")
-
-    return warnings
+def _obd_integer(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float) and not isfinite(value):
+        return None
+    return int(value)
 
 
 def process_obdii_data(attributes: dict[str, Any]) -> dict[str, Any]:
@@ -220,27 +241,26 @@ def process_obdii_data(attributes: dict[str, Any]) -> dict[str, Any]:
         "rpm": None,
         "fuel": None,
         "dtc_codes": None,
-        "dtc_count": 0,
-        "has_errors": False,
+        "dtc_count": None,
+        "has_errors": None,
     }
 
     io36 = attributes.get("io36")
     if io36 is not None:
-        obdii["rpm"] = int(io36) if isinstance(io36, (int, float)) else None
+        obdii["rpm"] = _obd_integer(io36)
 
     io48 = attributes.get("io48")
     if io48 is not None:
-        obdii["fuel"] = int(io48) if isinstance(io48, (int, float)) else None
+        obdii["fuel"] = _obd_integer(io48)
 
     io281 = attributes.get("io281")
     if io281 is not None and io281 != "":
         obdii["dtc_codes"] = str(io281)
 
-    io30 = attributes.get("io30")
-    if io30 is not None:
-        obdii["dtc_count"] = int(io30) if isinstance(io30, (int, float)) else 0
-        if obdii["dtc_count"] > 0:
-            obdii["has_errors"] = True
+    io30 = _obd_integer(attributes.get("io30"))
+    if io30 is not None and io30 >= 0:
+        obdii["dtc_count"] = io30
+        obdii["has_errors"] = obdii["dtc_count"] > 0
 
     return obdii
 

@@ -16,15 +16,16 @@ limitations under the License.
 
 from __future__ import annotations
 
-from typing import Any, cast
+from abc import abstractmethod
 
+from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
-from .coordinator import MooxServerCoordinator
-from .moox_client import DeviceModel, GeofenceModel, PositionModel
+from .coordinator import MooxServerCoordinator, MooxServerCoordinatorDataDevice
+from .moox_client import DeviceModel
 
 
 class MooxServerEntity(CoordinatorEntity[MooxServerCoordinator]):
@@ -48,65 +49,27 @@ class MooxServerEntity(CoordinatorEntity[MooxServerCoordinator]):
             manufacturer="MOOX",
         )
         self._attr_unique_id = str(self.device_id)
-        self._cached_device: DeviceModel = device
-        self._cached_geofence: GeofenceModel | None = None
-        self._cached_position: PositionModel = cast(PositionModel, {})
-        self._cached_attributes: dict[str, Any] = {}
-        self._refresh_cached_data()
 
     @property
     def available(self) -> bool:
-        """Return True if entity is available."""
-        return bool(self.coordinator.data and self.device_id in self.coordinator.data)
+        """A last known position is not a successful live poll."""
+        return super().available and self.device_id in (self.coordinator.data or {})
 
-    @property
-    def moox_device(self) -> DeviceModel:
-        """Return the device."""
-        if self.coordinator.data and self.device_id in self.coordinator.data:
-            self._cached_device = self.coordinator.data[self.device_id]["device"]
-        return self._cached_device
+    @abstractmethod
+    def _apply_data(self, data: MooxServerCoordinatorDataDevice) -> None:
+        """Update cached HA attributes from the current device snapshot."""
 
-    @property
-    def moox_geofence(self) -> GeofenceModel | None:
-        """Return the geofence."""
-        if self.coordinator.data and self.device_id in self.coordinator.data:
-            self._cached_geofence = self.coordinator.data[self.device_id]["geofence"]
-        return self._cached_geofence
-
-    @property
-    def moox_position(self) -> PositionModel:
-        """Return the position."""
-        if self.coordinator.data and self.device_id in self.coordinator.data:
-            self._cached_position = self.coordinator.data[self.device_id]["position"]
-        return self._cached_position
-
-    @property
-    def moox_attributes(self) -> dict[str, Any]:
-        """Return the attributes."""
-        if self.coordinator.data and self.device_id in self.coordinator.data:
-            self._cached_attributes = (
-                self.coordinator.data[self.device_id].get("attributes") or {}
-            )
-        return self._cached_attributes
-
-    def _refresh_cached_data(self) -> None:
-        """Refresh cached coordinator data."""
-        if not self.coordinator.data or self.device_id not in self.coordinator.data:
-            return
-        device_data = self.coordinator.data[self.device_id]
-        self._cached_device = device_data["device"]
-        self._cached_geofence = device_data["geofence"]
-        self._cached_position = device_data["position"]
-        self._cached_attributes = device_data.get("attributes") or {}
-
+    @callback
     def _handle_coordinator_update(self) -> None:
-        """Handle coordinator data update."""
-        self._refresh_cached_data()
+        """Keep the previous snapshot on failure and let HA signal unavailability."""
+        if self.available:
+            self._apply_data(self.coordinator.data[self.device_id])
         super()._handle_coordinator_update()
 
     async def async_added_to_hass(self) -> None:
-        """Handle entity added to Home Assistant."""
-        self._refresh_cached_data()
+        """Set the initial value and subscribe to changes."""
+        if self.available:
+            self._apply_data(self.coordinator.data[self.device_id])
         self.async_on_remove(
             async_dispatcher_connect(
                 self.hass,
